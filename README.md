@@ -40,11 +40,14 @@ Check with `lurk me`; `lurk logout` forgets a browser sign-in.
 | `lurk dms` | Direct-message conversations, most recent first |
 | `lurk threads <channel>` | A channel's threads or a forum's posts; `--archived` for old ones |
 | `lurk read <channel>` | A channel's or thread's messages; `--before`, `--after`, `--around` to move in time |
-| `lurk search <server \| @name> [words]` | Search a server or one conversation; `--in`, `--from`, `--mentions`, `--has`, `--since`, `--until` |
+| `lurk search <server \| @name> [words]` | Search a server or one conversation, with every filter Discord has (below) |
+| `lurk export <channel>` | Save a channel's, thread's or conversation's history to a file, as text or JSON |
 | `lurk mentions` | Recent messages that mention you |
 | `lurk pins <channel>` | A channel's pinned messages |
 
 **Naming things.** A server is its id or its name. A channel is its id, a Discord link, `server/channel`, or `@name` for a direct message. A link to one message shows that message in context. Names ignore case and a unique part is enough; an ambiguous name lists the candidates.
+
+**Search filters.** `--in` channel or thread, `--from` and `--mentions` a person, `--has` (link, embed, file, image, video, sound, sticker, poll, snapshot), `--author-type` (user, bot, webhook), `--link-host`, `--file-ext`, `--file-name`, `--pinned`, `--everyone`, `--since`, `--until`, `--sort` (newest, oldest, relevance). Different filters narrow the search together; repeating one widens it. A person is `me`, a user id, or the name of someone you have a direct message with.
 
 **What you see.** Mentions, channel links, custom emoji and timestamps are written out as names and dates. Embeds are printed in full, and forwarded messages, stickers and reactions are shown.
 
@@ -54,7 +57,7 @@ Check with `lurk me`; `lurk logout` forgets a browser sign-in.
 
 ## Good to know
 
-- Discord's terms do not allow automating a user account. `lurk` keeps to what the web app does when you read: one request per command (a few for search), at most 100 messages, and it waits when Discord asks it to. Use it lightly, on your own account.
+- Discord's terms do not allow automating a user account. `lurk` keeps to what the web app does when you read: one request per command (a few for search), at most 100 messages, and it waits when Discord asks it to. Discord limits searches most: about ten in quick succession earn a pause of a minute. `export` is the one bulk command; it reads 100 messages per request and pauses between requests. Use it lightly, on your own account.
 - It presents the same browser identity as discordo, so both look like one client.
 
 MIT licence. Not affiliated with Discord.

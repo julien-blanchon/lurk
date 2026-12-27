@@ -26,9 +26,9 @@ func (e *NotFoundError) Error() string {
 	return fmt.Sprintf("%q matches several %ss: %s", e.Ref, e.Kind, strings.Join(e.Candidates, "; "))
 }
 
-// pick finds the item ref names: its id, else its exact name (case ignored),
+// Pick finds the item ref names: its id, else its exact name (case ignored),
 // else the only name containing ref.
-func pick[T any](kind, ref string, items []T, id, name func(T) string) (T, error) {
+func Pick[T any](kind, ref string, items []T, id, name func(T) string) (T, error) {
 	var zero T
 	want := strings.ToLower(ref)
 	var partial []T
@@ -60,7 +60,7 @@ func (c *Client) ResolveGuild(ctx context.Context, ref string) (Guild, error) {
 	if err != nil {
 		return Guild{}, err
 	}
-	return pick("server", ref, guilds, func(g Guild) string { return g.ID }, func(g Guild) string { return g.Name })
+	return Pick("server", ref, guilds, func(g Guild) string { return g.ID }, func(g Guild) string { return g.Name })
 }
 
 var messageURL = regexp.MustCompile(`^https://(?:\w+\.)?discord(?:app)?\.com/channels/(?:@me|\d+)/(\d+)(?:/(\d+))?/?$`)
@@ -90,7 +90,7 @@ func (c *Client) ResolveChannel(ctx context.Context, ref string) (Channel, error
 		if err != nil {
 			return Channel{}, err
 		}
-		return pick("conversation", ref[1:], dms, func(ch Channel) string { return ch.ID }, DMName)
+		return Pick("conversation", ref[1:], dms, func(ch Channel) string { return ch.ID }, DMName)
 	}
 	// Channel names never contain "/", server names can: split on the last one.
 	cut := strings.LastIndex(ref, "/")
@@ -111,7 +111,7 @@ func (c *Client) ResolveChannel(ctx context.Context, ref string) (Channel, error
 			readable = append(readable, ch)
 		}
 	}
-	return pick("channel", strings.TrimPrefix(ref[cut+1:], "#"), readable, func(ch Channel) string { return ch.ID }, func(ch Channel) string { return ch.Name })
+	return Pick("channel", strings.TrimPrefix(ref[cut+1:], "#"), readable, func(ch Channel) string { return ch.ID }, func(ch Channel) string { return ch.Name })
 }
 
 // DMName names a direct-message conversation: its group name, else the people in it.

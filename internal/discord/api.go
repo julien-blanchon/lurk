@@ -160,17 +160,24 @@ func (c *Client) Mentions(ctx context.Context, limit int) ([]Message, error) {
 	return m, c.get(ctx, "/users/@me/mentions", q, &m)
 }
 
-// Query is a message search. Empty fields are left out.
+// Query is a message search. Empty fields are left out; a field with several
+// values matches any of them.
 type Query struct {
-	Content     string
-	ChannelIDs  []string // guild searches only
-	AuthorID    string
-	MentionsID  string
-	Has         []string // link, embed, file, image, video, sound
-	MinID       string   // only messages after this id
-	MaxID       string   // only messages before this id
-	Offset      int
-	OldestFirst bool
+	Content          string
+	ChannelIDs       []string
+	AuthorIDs        []string
+	MentionIDs       []string
+	AuthorTypes      []string // user, bot, webhook
+	Has              []string // link, embed, file, image, video, sound, sticker, poll, snapshot
+	LinkHosts        []string // example.com
+	FileExtensions   []string // pdf
+	FileNames        []string
+	Pinned           bool
+	MentionsEveryone bool
+	MinID            string // only messages after this id
+	MaxID            string // only messages before this id
+	Sort             string // "newest" (default), "oldest" or "relevance"
+	Offset           int
 }
 
 // SearchPageSize is how many results Discord returns per search request.
@@ -189,29 +196,38 @@ func (c *Client) SearchGuild(ctx context.Context, guildID string, q Query) (Sear
 
 // SearchChannel searches one direct-message conversation.
 func (c *Client) SearchChannel(ctx context.Context, channelID string, q Query) (SearchResult, error) {
-	q.ChannelIDs = nil
 	return c.search(ctx, "/channels/"+channelID+"/messages/search", q)
 }
 
 func (c *Client) search(ctx context.Context, path string, q Query) (SearchResult, error) {
-	v := url.Values{}
+	v := url.Values{"include_nsfw": {"true"}}
 	setIf(v, "content", q.Content)
-	setIf(v, "author_id", q.AuthorID)
-	setIf(v, "mentions", q.MentionsID)
 	setIf(v, "min_id", q.MinID)
 	setIf(v, "max_id", q.MaxID)
-	for _, id := range q.ChannelIDs {
-		v.Add("channel_id", id)
+	for key, values := range map[string][]string{
+		"channel_id": q.ChannelIDs, "author_id": q.AuthorIDs, "mentions": q.MentionIDs,
+		"author_type": q.AuthorTypes, "has": q.Has, "link_hostname": q.LinkHosts,
+		"attachment_extension": q.FileExtensions, "attachment_filename": q.FileNames,
+	} {
+		for _, value := range values {
+			v.Add(key, value)
+		}
 	}
-	for _, h := range q.Has {
-		v.Add("has", h)
+	if q.Pinned {
+		v.Set("pinned", "true")
+	}
+	if q.MentionsEveryone {
+		v.Set("mention_everyone", "true")
+	}
+	switch q.Sort {
+	case "oldest":
+		v.Set("sort_by", "timestamp")
+		v.Set("sort_order", "asc")
+	case "relevance":
+		v.Set("sort_by", "relevance")
 	}
 	if q.Offset > 0 {
 		v.Set("offset", strconv.Itoa(q.Offset))
-	}
-	if q.OldestFirst {
-		v.Set("sort_by", "timestamp")
-		v.Set("sort_order", "asc")
 	}
 	// Each hit arrives as a group of messages; the first one is the match.
 	var raw struct {

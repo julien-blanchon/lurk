@@ -37,7 +37,7 @@ type named struct {
 }
 
 func init() {
-	root.AddCommand(loginCmd(), logoutCmd(), meCmd(), serversCmd(), channelsCmd(), threadsCmd(), dmsCmd(), readCmd(), searchCmd(), mentionsCmd(), pinsCmd())
+	root.AddCommand(loginCmd(), logoutCmd(), meCmd(), serversCmd(), channelsCmd(), threadsCmd(), dmsCmd(), readCmd(), searchCmd(), exportCmd(), mentionsCmd(), pinsCmd())
 }
 
 func loginCmd() *cobra.Command {
@@ -362,67 +362,97 @@ func bound(s string) (string, error) {
 	return id, nil
 }
 
+// choices checks every value of a repeatable flag against what it accepts.
+func choices(flag string, values []string, allowed ...string) error {
+	for _, v := range values {
+		if !slices.Contains(allowed, v) {
+			return usagef("--%s %q: choose from %s", flag, v, strings.Join(allowed, ", "))
+		}
+	}
+	return nil
+}
+
 func searchCmd() *cobra.Command {
 	var n, offset int
-	var in, has []string
-	var from, mentions, since, until string
-	var oldest bool
+	var in, from, mentions, has, authorTypes, linkHosts, fileExts, fileNames []string
+	var since, until, sort string
+	var pinned, everyone bool
 	cmd := &cobra.Command{
 		Use:   "search <server | @name> [words]",
 		Short: "Search a server's messages, or one direct-message conversation",
 		Long: `Search a server's messages, or one direct-message conversation (@name).
-Words are optional when a filter is given. Results are newest first unless
---oldest; --json adds the total number of matches.`,
+Discord has no search across all conversations at once.
+
+Words are optional when a filter is given. Different filters narrow the search
+together; repeating one filter widens it (--from alice --from bob matches
+either). A person is "me", a user id (the author_id of --json output), or the
+name of someone you have a direct-message conversation with.`,
 		Example: `  lurk search "My Server" "release date" --in general --since 30d
-  lurk search "My Server" --from me --has link -n 10
-  lurk search @alice invoice`,
+  lurk search "My Server" --from me --has link --sort oldest -n 10
+  lurk search "My Server" --file-ext pdf --author-type user
+  lurk search @alice invoice --since 2026-11-01`,
 		Args: cobra.RangeArgs(1, 2),
 	}
+	f := cmd.Flags()
 	countFlag(cmd, &n, discord.SearchPageSize)
-	cmd.Flags().IntVar(&offset, "offset", 0, "skip this many matches")
-	cmd.Flags().StringArrayVar(&in, "in", nil, "only this channel of the server (repeatable)")
-	cmd.Flags().StringVar(&from, "from", "", `only messages by this user id, or "me"`)
-	cmd.Flags().StringVar(&mentions, "mentions", "", `only messages mentioning this user id, or "me"`)
-	cmd.Flags().StringArrayVar(&has, "has", nil, "only messages with: link, embed, file, image, video, sound (repeatable)")
-	cmd.Flags().StringVar(&since, "since", "", "only messages after this date, age (7d) or message id")
-	cmd.Flags().StringVar(&until, "until", "", "only messages before this date, age (7d) or message id")
-	cmd.Flags().BoolVar(&oldest, "oldest", false, "oldest matches first")
+	f.IntVar(&offset, "offset", 0, "skip this many matches")
+	f.StringArrayVar(&in, "in", nil, "only this channel or thread of the server (repeatable)")
+	f.StringArrayVar(&from, "from", nil, "only messages by this person (repeatable)")
+	f.StringArrayVar(&mentions, "mentions", nil, "only messages mentioning this person (repeatable)")
+	f.StringArrayVar(&has, "has", nil, "only messages with: link, embed, file, image, video, sound, sticker, poll, snapshot (a forward) (repeatable)")
+	f.StringArrayVar(&authorTypes, "author-type", nil, "only messages written by a: user, bot, webhook (repeatable)")
+	f.StringArrayVar(&linkHosts, "link-host", nil, "only messages linking to this site, such as github.com (repeatable)")
+	f.StringArrayVar(&fileExts, "file-ext", nil, "only messages with a file of this type, such as pdf (repeatable)")
+	f.StringArrayVar(&fileNames, "file-name", nil, "only messages with a file of exactly this name, such as report.pdf (repeatable)")
+	f.BoolVar(&pinned, "pinned", false, "only pinned messages")
+	f.BoolVar(&everyone, "everyone", false, "only messages that mention @everyone")
+	f.StringVar(&since, "since", "", "only messages after this date, age (7d) or message id")
+	f.StringVar(&until, "until", "", "only messages before this date, age (7d) or message id")
+	f.StringVar(&sort, "sort", "newest", "order: newest, oldest, relevance")
 	cmd.RunE = run(func(ctx context.Context, c *discord.Client, args []string) error {
-		if err := checkCount(n); err != nil {
+		err := cmp.Or(checkCount(n),
+			choices("has", has, "link", "embed", "file", "image", "video", "sound", "sticker", "poll", "snapshot"),
+			choices("author-type", authorTypes, "user", "bot", "webhook"),
+			choices("sort", []string{sort}, "newest", "oldest", "relevance"))
+		if err != nil {
 			return err
 		}
-		q := discord.Query{Has: has, Offset: offset, OldestFirst: oldest}
+		q := discord.Query{
+			Has: has, AuthorTypes: authorTypes, LinkHosts: linkHosts, FileExtensions: fileExts, FileNames: fileNames,
+			Pinned: pinned, MentionsEveryone: everyone, Sort: sort, Offset: offset,
+		}
 		if len(args) == 2 {
 			q.Content = args[1]
 		}
-		var err error
 		if q.MinID, err = bound(since); err != nil {
 			return err
 		}
 		if q.MaxID, err = bound(until); err != nil {
 			return err
 		}
-		if q.AuthorID, err = userID(ctx, c, from); err != nil {
+		if q.AuthorIDs, err = people(ctx, c, from); err != nil {
 			return err
 		}
-		if q.MentionsID, err = userID(ctx, c, mentions); err != nil {
+		if q.MentionIDs, err = people(ctx, c, mentions); err != nil {
 			return err
 		}
 
+		// Where to search, and how to name the channels of what is found.
 		var search func(discord.Query) (discord.SearchResult, error)
 		var guildID string
 		names := map[string]string{}
-		if strings.HasPrefix(args[0], "@") {
+		switch scope := args[0]; {
+		case strings.HasPrefix(scope, "@"):
 			if len(in) > 0 {
 				return usagef("--in applies to servers, not to a direct message")
 			}
-			ch, err := c.ResolveChannel(ctx, args[0])
+			ch, err := c.ResolveChannel(ctx, scope)
 			if err != nil {
 				return err
 			}
 			search = func(q discord.Query) (discord.SearchResult, error) { return c.SearchChannel(ctx, ch.ID, q) }
-		} else {
-			guild, err := c.ResolveGuild(ctx, args[0])
+		default:
+			guild, err := c.ResolveGuild(ctx, scope)
 			if err != nil {
 				return err
 			}
@@ -435,7 +465,10 @@ Words are optional when a filter is given. Results are newest first unless
 				names[ch.ID] = ch.Name
 			}
 			for _, ref := range in {
-				ch, err := c.ResolveChannel(ctx, guild.ID+"/"+ref)
+				if !discord.IsSnowflake(ref) { // a thread is given by id; a channel by id or name
+					ref = guild.ID + "/" + ref
+				}
+				ch, err := c.ResolveChannel(ctx, ref)
 				if err != nil {
 					return err
 				}
@@ -475,16 +508,128 @@ Words are optional when a filter is given. Results are newest first unless
 	return cmd
 }
 
-// userID accepts a user id or "me".
-func userID(ctx context.Context, c *discord.Client, ref string) (string, error) {
-	switch {
-	case ref == "" || discord.IsSnowflake(ref):
-		return ref, nil
-	case ref == "me":
-		u, err := c.Me(ctx)
-		return u.ID, err
+// people turns each reference into a user id: "me", an id, or the name of
+// someone the account has a direct-message conversation with.
+func people(ctx context.Context, c *discord.Client, refs []string) ([]string, error) {
+	var ids []string
+	var known []discord.User // loaded on the first name
+	for _, ref := range refs {
+		switch {
+		case discord.IsSnowflake(ref):
+			ids = append(ids, ref)
+		case ref == "me":
+			u, err := c.Me(ctx)
+			if err != nil {
+				return nil, err
+			}
+			ids = append(ids, u.ID)
+		default:
+			if known == nil {
+				dms, err := c.DMs(ctx)
+				if err != nil {
+					return nil, err
+				}
+				for _, ch := range dms {
+					if ch.Type == discord.TypeDM {
+						known = append(known, ch.Recipients...)
+					}
+				}
+			}
+			u, err := discord.Pick("person", strings.TrimPrefix(ref, "@"), known,
+				func(u discord.User) string { return u.ID },
+				func(u discord.User) string { return u.Username + " " + u.GlobalName })
+			if err != nil {
+				return nil, fmt.Errorf("%w (only people you have a direct message with can be named; otherwise give the user id)", err)
+			}
+			ids = append(ids, u.ID)
+		}
 	}
-	return "", usagef(`%q is not a user id or "me" (ids are the author_id of --json output)`, ref)
+	return ids, nil
+}
+
+func exportCmd() *cobra.Command {
+	var limit int
+	var since, until, file string
+	cmd := &cobra.Command{
+		Use:   "export <channel>",
+		Short: "Save a channel's or conversation's history, oldest first",
+		Long: `Save the history of a channel, thread or direct-message conversation, oldest
+first, as text or with --json. Without --since it starts from the newest
+message and goes back until --max messages.
+
+This is the one command that fetches a lot: it reads 100 messages per request
+and pauses between requests.`,
+		Example: `  lurk export "My Server/general" --since 30d -o general.txt
+  lurk export @alice --since 2026-01-01 --until 2026-07-01 --json -o alice.json
+  lurk export 1234567890123456789 --max 5000 --json -o thread.json`,
+		Args: cobra.ExactArgs(1),
+	}
+	cmd.Flags().StringVar(&since, "since", "", "start at this date, age (7d) or message id")
+	cmd.Flags().StringVar(&until, "until", "", "stop at this date, age (7d) or message id")
+	cmd.Flags().IntVar(&limit, "max", 1000, "stop after this many messages")
+	cmd.Flags().StringVarP(&file, "output", "o", "", "write to this file instead of the terminal")
+	cmd.RunE = run(func(ctx context.Context, c *discord.Client, args []string) error {
+		if limit < 1 {
+			return usagef("--max must be at least 1")
+		}
+		oldest, err := bound(since)
+		if err != nil {
+			return err
+		}
+		before, err := bound(until)
+		if err != nil {
+			return err
+		}
+		ch, err := c.ResolveChannel(ctx, args[0])
+		if err != nil {
+			return err
+		}
+
+		// Walk back from the newest wanted message, a page at a time.
+		var history []discord.Message
+	pages:
+		for len(history) < limit {
+			page, err := c.Messages(ctx, ch.ID, discord.Page{Limit: maxMessages, Before: before})
+			if err != nil {
+				return err
+			}
+			for _, m := range page {
+				if len(history) == limit || (oldest != "" && discord.SnowflakeTime(m.ID).Before(discord.SnowflakeTime(oldest))) {
+					break pages
+				}
+				history = append(history, m)
+			}
+			if len(page) < maxMessages {
+				break
+			}
+			before = page[len(page)-1].ID
+			select {
+			case <-time.After(700 * time.Millisecond):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+
+		out := os.Stdout
+		if file != "" {
+			if out, err = os.Create(file); err != nil {
+				return err
+			}
+			defer out.Close()
+		}
+		name := cmp.Or(ch.Name, discord.DMName(ch))
+		messages := views(history, ch.GuildID, nil)
+		if asJSON {
+			err = render.JSON(out, map[string]any{"channel": named{ch.ID, name}, "messages": messages})
+		} else {
+			render.Messages(out, messages)
+		}
+		if err == nil && file != "" {
+			fmt.Fprintf(os.Stderr, "exported %d messages from %s to %s\n", len(messages), name, file)
+		}
+		return err
+	})
+	return cmd
 }
 
 func mentionsCmd() *cobra.Command {

@@ -73,16 +73,16 @@ func TestPick(t *testing.T) {
 	for ref, want := range map[string]string{
 		"rex": "Rex", "REX BETA": "Rex Beta", "home": "Homelab", "333333333333333333": "Homelab",
 	} {
-		if got, err := pick("server", ref, guilds, id, name); err != nil || got.Name != want {
-			t.Errorf("pick(%q) = %q, %v; want %q", ref, got.Name, err, want)
+		if got, err := Pick("server", ref, guilds, id, name); err != nil || got.Name != want {
+			t.Errorf("Pick(%q) = %q, %v; want %q", ref, got.Name, err, want)
 		}
 	}
 
 	var notFound *NotFoundError
-	if _, err := pick("server", "nope", guilds, id, name); !errors.As(err, &notFound) || len(notFound.Candidates) != 0 {
+	if _, err := Pick("server", "nope", guilds, id, name); !errors.As(err, &notFound) || len(notFound.Candidates) != 0 {
 		t.Errorf("missing: got %v", err)
 	}
-	if _, err := pick("server", "e", guilds, id, name); !errors.As(err, &notFound) || len(notFound.Candidates) != 3 {
+	if _, err := Pick("server", "e", guilds, id, name); !errors.As(err, &notFound) || len(notFound.Candidates) != 3 {
 		t.Errorf("ambiguous: got %v", err)
 	}
 }
@@ -162,13 +162,18 @@ func TestGetReportsAPIErrors(t *testing.T) {
 func TestSearchKeepsTheMatchOfEachGroup(t *testing.T) {
 	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if q.Get("content") != "hello" || q["channel_id"][1] != "8" || q.Get("sort_order") != "asc" || q.Get("offset") != "25" {
+		if q.Get("content") != "hello" || q["channel_id"][1] != "8" || q.Get("sort_order") != "asc" || q.Get("offset") != "25" ||
+			q["author_id"][1] != "2" || q.Get("author_type") != "user" || q.Get("attachment_extension") != "pdf" ||
+			q.Get("link_hostname") != "github.com" || q.Get("pinned") != "true" || q.Has("mention_everyone") {
 			t.Errorf("unexpected query: %v", q)
 		}
 		w.Write([]byte(`{"total_results":40,"threads":[{"id":"9","name":"a thread"}],
 			"messages":[[{"id":"1","content":"hello"},{"id":"2","content":"context"}],[{"id":"3","content":"hello again"}]]}`))
 	})
-	res, err := c.SearchGuild(context.Background(), "5", Query{Content: "hello", ChannelIDs: []string{"7", "8"}, Offset: 25, OldestFirst: true})
+	res, err := c.SearchGuild(context.Background(), "5", Query{
+		Content: "hello", ChannelIDs: []string{"7", "8"}, AuthorIDs: []string{"1", "2"}, AuthorTypes: []string{"user"},
+		FileExtensions: []string{"pdf"}, LinkHosts: []string{"github.com"}, Pinned: true, Sort: "oldest", Offset: 25,
+	})
 	if err != nil || res.Total != 40 || len(res.Messages) != 2 || res.Messages[1].ID != "3" || res.Threads[0].Name != "a thread" {
 		t.Fatalf("got %+v, %v", res, err)
 	}
