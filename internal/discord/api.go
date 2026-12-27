@@ -46,6 +46,7 @@ type Channel struct {
 	Position      int    `json:"position"`
 	LastMessageID string `json:"last_message_id"`
 	Recipients    []User `json:"recipients"`
+	MessageCount  int    `json:"message_count"` // threads only
 }
 
 type Attachment struct {
@@ -58,6 +59,10 @@ type Embed struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
 	URL         string `json:"url"`
+	Fields      []struct {
+		Name  string `json:"name"`
+		Value string `json:"value"`
+	} `json:"fields"`
 }
 
 type Reaction struct {
@@ -79,6 +84,13 @@ type Message struct {
 	Reactions         []Reaction   `json:"reactions"`
 	Mentions          []User       `json:"mentions"`
 	ReferencedMessage *Message     `json:"referenced_message"`
+	Stickers          []struct {
+		Name string `json:"name"`
+	} `json:"sticker_items"`
+	// A forwarded message carries the original here and has no content of its own.
+	Snapshots []struct {
+		Message Message `json:"message"`
+	} `json:"message_snapshots"`
 }
 
 func (c *Client) Me(ctx context.Context) (User, error) {
@@ -126,6 +138,19 @@ func (c *Client) Messages(ctx context.Context, channelID string, p Page) ([]Mess
 func (c *Client) Pins(ctx context.Context, channelID string) ([]Message, error) {
 	var m []Message
 	return m, c.get(ctx, "/channels/"+channelID+"/pins", nil, &m)
+}
+
+// Threads lists the threads of a channel, or the posts of a forum, most
+// recently active first. Archived ones are a separate list on Discord's side.
+func (c *Client) Threads(ctx context.Context, channelID string, archived bool, limit int) ([]Channel, error) {
+	q := url.Values{
+		"archived": {strconv.FormatBool(archived)}, "limit": {strconv.Itoa(limit)},
+		"sort_by": {"last_message_time"}, "sort_order": {"desc"},
+	}
+	var res struct {
+		Threads []Channel `json:"threads"`
+	}
+	return res.Threads, c.get(ctx, "/channels/"+channelID+"/threads/search", q, &res)
 }
 
 // Mentions returns recent messages that mention the account, newest first.

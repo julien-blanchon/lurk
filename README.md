@@ -29,7 +29,7 @@ Sign in once, either way:
   ```
   `lurk` reads the session from the profile and keeps it in its own file, readable by you only.
 
-Check with `lurk me`.
+Check with `lurk me`; `lurk logout` forgets a browser sign-in.
 
 ## Use
 
@@ -38,12 +38,15 @@ Check with `lurk me`.
 | `lurk servers` | Your servers |
 | `lurk channels <server>` | A server's channels, by category |
 | `lurk dms` | Direct-message conversations, most recent first |
-| `lurk read <channel>` | A channel's messages; `--before`, `--after`, `--around` to move in time |
+| `lurk threads <channel>` | A channel's threads or a forum's posts; `--archived` for old ones |
+| `lurk read <channel>` | A channel's or thread's messages; `--before`, `--after`, `--around` to move in time |
 | `lurk search <server \| @name> [words]` | Search a server or one conversation; `--in`, `--from`, `--mentions`, `--has`, `--since`, `--until` |
 | `lurk mentions` | Recent messages that mention you |
 | `lurk pins <channel>` | A channel's pinned messages |
 
-**Naming things.** A server is its id or its name. A channel is its id, `server/channel`, or `@name` for a direct message. Names ignore case and a unique part is enough; an ambiguous name lists the candidates.
+**Naming things.** A server is its id or its name. A channel is its id, a Discord link, `server/channel`, or `@name` for a direct message. A link to one message shows that message in context. Names ignore case and a unique part is enough; an ambiguous name lists the candidates.
+
+**What you see.** Mentions, channel links, custom emoji and timestamps are written out as names and dates. Embeds are printed in full, and forwarded messages, stickers and reactions are shown.
 
 **Time.** Wherever a message id is accepted you can give a date (`2026-12-01`), a timestamp, or an age (`36h`, `7d`, `2w`).
 

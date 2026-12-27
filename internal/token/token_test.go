@@ -57,4 +57,13 @@ func TestSaveThenLoad(t *testing.T) {
 	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("token file mode: %v, %v", info.Mode().Perm(), err)
 	}
+	if err := Forget(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("after Forget: %v", err)
+	}
+	if err := Forget(); err != nil {
+		t.Fatalf("Forget twice: %v", err)
+	}
 }

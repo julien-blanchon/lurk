@@ -37,7 +37,7 @@ type named struct {
 }
 
 func init() {
-	root.AddCommand(loginCmd(), meCmd(), serversCmd(), channelsCmd(), dmsCmd(), readCmd(), searchCmd(), mentionsCmd(), pinsCmd())
+	root.AddCommand(loginCmd(), logoutCmd(), meCmd(), serversCmd(), channelsCmd(), threadsCmd(), dmsCmd(), readCmd(), searchCmd(), mentionsCmd(), pinsCmd())
 }
 
 func loginCmd() *cobra.Command {
@@ -78,6 +78,19 @@ skip this command.`,
 		return nil
 	}
 	return cmd
+}
+
+func logoutCmd() *cobra.Command {
+	return &cobra.Command{
+		Use: "logout", Short: "Forget the session saved by lurk login", Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			if err := token.Forget(); err != nil {
+				return runError{err}
+			}
+			fmt.Println("Signed out. A discordo login in the system keychain, if any, is untouched.")
+			return nil
+		},
+	}
 }
 
 func meCmd() *cobra.Command {
@@ -184,20 +197,77 @@ func dmsCmd() *cobra.Command {
 			slices.SortFunc(dms, func(a, b discord.Channel) int {
 				return cmp.Or(cmp.Compare(len(b.LastMessageID), len(a.LastMessageID)), cmp.Compare(b.LastMessageID, a.LastMessageID))
 			})
-			out := make([]named, len(dms))
+			type dm struct {
+				named
+				LastActive string `json:"last_active,omitempty"`
+			}
+			out := make([]dm, len(dms))
 			for i, ch := range dms {
-				out[i] = named{ch.ID, discord.DMName(ch)}
+				out[i] = dm{named{ch.ID, discord.DMName(ch)}, lastActive(ch)}
 			}
 			return print(map[string]any{"dms": out}, func() {
 				for _, d := range out {
-					fmt.Printf("@%s · %s\n", d.Name, d.ID)
+					fmt.Printf("@%s · %s · %s\n", d.Name, cmp.Or(d.LastActive, "no messages"), d.ID)
 				}
 			})
 		}),
 	}
 }
 
-// printMessages prints messages oldest first, with the id to pass to --before for more.
+// lastActive is when the channel's latest message was sent, "" if it has none.
+func lastActive(ch discord.Channel) string {
+	t := discord.SnowflakeTime(ch.LastMessageID)
+	if t.IsZero() {
+		return ""
+	}
+	return t.Local().Format("2006-01-02 15:04")
+}
+
+func threadsCmd() *cobra.Command {
+	var n int
+	var archived bool
+	cmd := &cobra.Command{
+		Use:   "threads <channel>",
+		Short: "List a channel's threads, or a forum's posts, most recently active first",
+		Long: `List a channel's threads, or a forum's posts, most recently active first.
+Read one with "lurk read <thread id>".`,
+		Args: cobra.ExactArgs(1),
+	}
+	cmd.Flags().IntVarP(&n, "count", "n", 25, "how many threads (1 to 25)")
+	cmd.Flags().BoolVar(&archived, "archived", false, "list archived threads instead of active ones")
+	cmd.RunE = run(func(ctx context.Context, c *discord.Client, args []string) error {
+		if n < 1 || n > 25 {
+			return usagef("--count must be between 1 and 25")
+		}
+		ch, err := c.ResolveChannel(ctx, args[0])
+		if err != nil {
+			return err
+		}
+		threads, err := c.Threads(ctx, ch.ID, archived, n)
+		if err != nil {
+			return err
+		}
+		type thread struct {
+			named
+			Messages   int    `json:"messages"`
+			LastActive string `json:"last_active,omitempty"`
+		}
+		out := make([]thread, len(threads))
+		for i, th := range threads {
+			out[i] = thread{named{th.ID, th.Name}, th.MessageCount, lastActive(th)}
+		}
+		return print(map[string]any{"channel": named{ch.ID, ch.Name}, "threads": out}, func() {
+			for _, th := range out {
+				fmt.Printf("%s · %d messages · %s · %s\n", th.Name, th.Messages, th.LastActive, th.ID)
+			}
+			if len(out) == 0 {
+				fmt.Println("(no threads)")
+			}
+		})
+	})
+	return cmd
+}
+
 func printMessages(extra map[string]any, messages []render.Message) error {
 	out := map[string]any{"messages": messages}
 	for k, v := range extra {
@@ -239,7 +309,7 @@ func readCmd() *cobra.Command {
 		Short: "Read a channel or direct message, oldest first",
 		Example: `  lurk read "My Server/general" -n 30
   lurk read @alice --after 7d
-  lurk read 1234567890123456789 --around 1234567890123456790`,
+  lurk read https://discord.com/channels/1/2/3        # a message link: shows the messages around it`,
 		Args: cobra.ExactArgs(1),
 	}
 	countFlag(cmd, &n, 50)
@@ -250,6 +320,10 @@ func readCmd() *cobra.Command {
 	cmd.RunE = run(func(ctx context.Context, c *discord.Client, args []string) error {
 		if err := checkCount(n); err != nil {
 			return err
+		}
+		// A link to one message means "show me that message in context".
+		if _, linked, _ := discord.ParseURL(args[0]); linked != "" && before == "" && after == "" && around == "" {
+			around = linked
 		}
 		page := discord.Page{Limit: n, Around: around}
 		var err error

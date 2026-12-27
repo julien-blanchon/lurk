@@ -15,6 +15,15 @@ func SnowflakeAt(t time.Time) string {
 	return strconv.FormatInt((t.UnixMilli()-discordEpochMs)<<22, 10)
 }
 
+// SnowflakeTime returns when the id was created, or the zero time if id is not one.
+func SnowflakeTime(id string) time.Time {
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	return time.UnixMilli(n>>22 + discordEpochMs)
+}
+
 func IsSnowflake(s string) bool {
 	if len(s) < 15 || len(s) > 20 {
 		return false

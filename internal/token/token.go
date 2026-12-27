@@ -58,6 +58,18 @@ func Save(token string) error {
 	return os.WriteFile(file, []byte(token+"\n"), 0o600)
 }
 
+// Forget removes the token saved by Save.
+func Forget() error {
+	file, err := path()
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // The key under which a Chromium profile stores discord.com's "token" entry.
 const localStorageKey = "_https://discord.com\x00\x01token"
 

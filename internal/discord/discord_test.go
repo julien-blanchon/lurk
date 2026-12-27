@@ -37,6 +37,34 @@ func TestSnowflakeAt(t *testing.T) {
 	}
 }
 
+func TestSnowflakeTime(t *testing.T) {
+	at := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	if got := SnowflakeTime(SnowflakeAt(at)); !got.Equal(at) {
+		t.Errorf("got %v", got)
+	}
+	if !SnowflakeTime("").IsZero() {
+		t.Error("empty id: want the zero time")
+	}
+}
+
+func TestParseURL(t *testing.T) {
+	for ref, want := range map[string][2]string{
+		"https://discord.com/channels/111/222/333":    {"222", "333"},
+		"https://discord.com/channels/@me/222":        {"222", ""},
+		"https://ptb.discord.com/channels/111/222/":   {"222", ""},
+		"https://discordapp.com/channels/111/222/333": {"222", "333"},
+	} {
+		if ch, msg, ok := ParseURL(ref); !ok || ch != want[0] || msg != want[1] {
+			t.Errorf("ParseURL(%q) = %q, %q, %v", ref, ch, msg, ok)
+		}
+	}
+	for _, bad := range []string{"222", "https://example.com/channels/1/2/3", "https://discord.com/invite/abc"} {
+		if _, _, ok := ParseURL(bad); ok {
+			t.Errorf("ParseURL(%q): want no match", bad)
+		}
+	}
+}
+
 func TestPick(t *testing.T) {
 	guilds := []Guild{{"111111111111111111", "Rex"}, {"222222222222222222", "Rex Beta"}, {"333333333333333333", "Homelab"}}
 	id := func(g Guild) string { return g.ID }
@@ -143,5 +171,18 @@ func TestSearchKeepsTheMatchOfEachGroup(t *testing.T) {
 	res, err := c.SearchGuild(context.Background(), "5", Query{Content: "hello", ChannelIDs: []string{"7", "8"}, Offset: 25, OldestFirst: true})
 	if err != nil || res.Total != 40 || len(res.Messages) != 2 || res.Messages[1].ID != "3" || res.Threads[0].Name != "a thread" {
 		t.Fatalf("got %+v, %v", res, err)
+	}
+}
+
+func TestThreads(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); r.URL.Path != "/channels/7/threads/search" || q.Get("archived") != "true" || q.Get("limit") != "5" {
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+		w.Write([]byte(`{"threads":[{"id":"9","name":"a post","message_count":4}],"has_more":false}`))
+	})
+	threads, err := c.Threads(context.Background(), "7", true, 5)
+	if err != nil || len(threads) != 1 || threads[0].MessageCount != 4 {
+		t.Fatalf("got %+v, %v", threads, err)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime/debug"
 
 	"github.com/julien-blanchon/lurk/internal/discord"
 	"github.com/julien-blanchon/lurk/internal/render"
@@ -31,8 +32,8 @@ var root = &cobra.Command{
 	Long: `lurk reads Discord as your own account. It only reads: it has no command
 that posts, reacts, edits, deletes or marks anything as read.
 
-A channel is named by its id, by "server/channel", or by "@name" for a direct
-message. A server is named by its id or its name. Names match without regard to
+A channel is named by its id, a Discord link, "server/channel", or "@name" for
+a direct message. A server is named by its id or its name. Names match without regard to
 case, and a unique part of a name is enough.
 
 Output is compact text; --json gives a stable structure with every id.
@@ -45,6 +46,9 @@ or with "lurk login" from a browser where you are logged into Discord.`,
 func init() {
 	root.PersistentFlags().BoolVar(&asJSON, "json", false, "print JSON")
 	root.CompletionOptions.DisableDefaultCmd = true
+	if info, ok := debug.ReadBuildInfo(); ok {
+		root.Version = info.Main.Version
+	}
 }
 
 // Execute runs lurk and returns its exit code.

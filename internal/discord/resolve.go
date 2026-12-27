@@ -3,6 +3,7 @@ package discord
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -62,9 +63,25 @@ func (c *Client) ResolveGuild(ctx context.Context, ref string) (Guild, error) {
 	return pick("server", ref, guilds, func(g Guild) string { return g.ID }, func(g Guild) string { return g.Name })
 }
 
-// ResolveChannel finds a channel from one of three forms: a channel id,
-// "server/channel" by names, or "@name" for a direct-message conversation.
+var messageURL = regexp.MustCompile(`^https://(?:\w+\.)?discord(?:app)?\.com/channels/(?:@me|\d+)/(\d+)(?:/(\d+))?/?$`)
+
+// ParseURL splits a Discord link into its channel id and, if the link points
+// at one message, that message's id.
+func ParseURL(ref string) (channelID, messageID string, ok bool) {
+	m := messageURL.FindStringSubmatch(ref)
+	if m == nil {
+		return "", "", false
+	}
+	return m[1], m[2], true
+}
+
+// ResolveChannel finds a channel (or thread) from one of four forms: its id, a
+// Discord link, "server/channel" by names, or "@name" for a direct-message
+// conversation.
 func (c *Client) ResolveChannel(ctx context.Context, ref string) (Channel, error) {
+	if id, _, ok := ParseURL(ref); ok {
+		ref = id
+	}
 	switch {
 	case IsSnowflake(ref):
 		return c.Channel(ctx, ref)
@@ -78,7 +95,7 @@ func (c *Client) ResolveChannel(ctx context.Context, ref string) (Channel, error
 	// Channel names never contain "/", server names can: split on the last one.
 	cut := strings.LastIndex(ref, "/")
 	if cut < 0 {
-		return Channel{}, &NotFoundError{Kind: "channel", Ref: ref, Hint: "give a channel id, server/channel, or @name for a direct message"}
+		return Channel{}, &NotFoundError{Kind: "channel", Ref: ref, Hint: "give a channel id, a Discord link, server/channel, or @name for a direct message"}
 	}
 	guild, err := c.ResolveGuild(ctx, ref[:cut])
 	if err != nil {
