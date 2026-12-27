@@ -11,6 +11,7 @@ import (
 
 	"github.com/julien-blanchon/lurk/internal/discord"
 	"github.com/julien-blanchon/lurk/internal/render"
+	"github.com/julien-blanchon/lurk/internal/token"
 	"github.com/spf13/cobra"
 )
 
@@ -36,7 +37,47 @@ type named struct {
 }
 
 func init() {
-	root.AddCommand(meCmd(), serversCmd(), channelsCmd(), dmsCmd(), readCmd(), searchCmd(), mentionsCmd(), pinsCmd())
+	root.AddCommand(loginCmd(), meCmd(), serversCmd(), channelsCmd(), dmsCmd(), readCmd(), searchCmd(), mentionsCmd(), pinsCmd())
+}
+
+func loginCmd() *cobra.Command {
+	var profile string
+	cmd := &cobra.Command{
+		Use:   "login --profile <browser profile folder>",
+		Short: "Sign in with the Discord session of a browser",
+		Long: `Sign in with the Discord session of a Chromium browser (Chrome, Brave,
+terminal-browser, ...) where you are logged into discord.com. lurk reads the
+session from the profile folder and keeps it in its own file, readable by you
+only. The token is never printed.
+
+On a machine with a system keychain you can sign in with discordo instead, and
+skip this command.`,
+		Example: `  lurk login --profile ~/.config/terminal-browser-4b1c6570
+  lurk login --profile "~/Library/Application Support/BraveSoftware/Brave-Browser/Default"`,
+		Args: cobra.NoArgs,
+	}
+	cmd.Flags().StringVar(&profile, "profile", "", "browser profile folder (the one holding \"Local Storage\")")
+	_ = cmd.MarkFlagRequired("profile")
+	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		tok, err := token.FromBrowserProfile(profile)
+		if err != nil {
+			return runError{err}
+		}
+		c, err := discord.New(tok)
+		if err != nil {
+			return runError{err}
+		}
+		u, err := c.Me(cmd.Context()) // proves the session is live before saving it
+		if err != nil {
+			return runError{err}
+		}
+		if err := token.Save(tok); err != nil {
+			return runError{err}
+		}
+		fmt.Printf("Signed in as %s (@%s)\n", u.DisplayName(), u.Username)
+		return nil
+	}
+	return cmd
 }
 
 func meCmd() *cobra.Command {

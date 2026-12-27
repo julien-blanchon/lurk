@@ -10,8 +10,8 @@ import (
 
 	"github.com/julien-blanchon/lurk/internal/discord"
 	"github.com/julien-blanchon/lurk/internal/render"
+	"github.com/julien-blanchon/lurk/internal/token"
 	"github.com/spf13/cobra"
-	"github.com/zalando/go-keyring"
 )
 
 // Exit codes, so a caller can tell failures apart without parsing text.
@@ -36,8 +36,8 @@ message. A server is named by its id or its name. Names match without regard to
 case, and a unique part of a name is enough.
 
 Output is compact text; --json gives a stable structure with every id.
-Sign in once with discordo (its QR login); lurk reads the token it stores in
-the system keychain.`,
+Sign in once: with discordo (its QR login) where there is a system keychain,
+or with "lurk login" from a browser where you are logged into Discord.`,
 	SilenceUsage:  true,
 	SilenceErrors: true,
 }
@@ -75,8 +75,6 @@ func (e runError) Unwrap() error { return e.error }
 
 func usagef(format string, args ...any) error { return usageError{fmt.Errorf(format, args...)} }
 
-var errNoToken = errors.New("not signed in: run discordo and log in with its QR code, then try again")
-
 func classify(err error) (kind string, code int) {
 	var api *discord.APIError
 	var notFound *discord.NotFoundError
@@ -85,7 +83,7 @@ func classify(err error) (kind string, code int) {
 	switch {
 	case !errors.As(err, &ran) || errors.As(err, &usage):
 		return "usage", exitUsage
-	case errors.Is(err, errNoToken):
+	case errors.Is(err, token.ErrNotSignedIn):
 		return "auth", exitAuth
 	case errors.As(err, &api) && api.Status == 401:
 		return "auth", exitAuth
@@ -99,16 +97,12 @@ func classify(err error) (kind string, code int) {
 	return "error", exitError
 }
 
-// client signs in with the token discordo keeps in the system keychain.
 func client() (*discord.Client, error) {
-	token, err := keyring.Get("discordo", "token")
-	if errors.Is(err, keyring.ErrNotFound) {
-		return nil, errNoToken
-	}
+	tok, err := token.Load()
 	if err != nil {
-		return nil, fmt.Errorf("read the Discord token from the keychain: %w", err)
+		return nil, err
 	}
-	return discord.New(token)
+	return discord.New(tok)
 }
 
 // print writes v as JSON, or calls text for the readable form.

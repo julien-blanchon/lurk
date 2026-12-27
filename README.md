@@ -20,7 +20,16 @@ $ lurk search "My Server" "release date" --in general --since 30d -n 2
 go install github.com/julien-blanchon/lurk@latest
 ```
 
-Sign in once with [discordo](https://github.com/ayn2op/discordo) (scan its QR code with the Discord app). `lurk` reads the token discordo keeps in the system keychain, so the token is never typed, copied or stored a second time. Check with `lurk me`.
+Sign in once, either way:
+
+- **With [discordo](https://github.com/ayn2op/discordo)** (scan its QR code with the Discord app). `lurk` reads the token discordo keeps in the system keychain, so it is never typed, copied or stored a second time.
+- **From a browser** where you are logged into discord.com, for machines without a keychain such as a headless server:
+  ```sh
+  lurk login --profile ~/.config/terminal-browser-4b1c6570   # any Chromium profile folder
+  ```
+  `lurk` reads the session from the profile and keeps it in its own file, readable by you only.
+
+Check with `lurk me`.
 
 ## Use
 

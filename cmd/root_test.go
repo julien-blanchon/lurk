@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/julien-blanchon/lurk/internal/discord"
+	"github.com/julien-blanchon/lurk/internal/token"
 )
 
 func TestClassify(t *testing.T) {
@@ -16,7 +17,7 @@ func TestClassify(t *testing.T) {
 	}{
 		"cobra error":   {errors.New(`unknown command "post"`), exitUsage},
 		"bad flag":      {ran(usagef("bad")), exitUsage},
-		"no token":      {ran(errNoToken), exitAuth},
+		"no token":      {ran(token.ErrNotSignedIn), exitAuth},
 		"unauthorized":  {ran(&discord.APIError{Status: 401}), exitAuth},
 		"no access":     {ran(&discord.APIError{Status: 403}), exitNotFound},
 		"ambiguous":     {ran(&discord.NotFoundError{Kind: "server", Ref: "a"}), exitNotFound},
