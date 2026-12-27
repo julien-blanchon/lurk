@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"syscall"
 
 	"github.com/julien-blanchon/lurk/internal/discord"
 	"github.com/julien-blanchon/lurk/internal/render"
@@ -22,6 +23,7 @@ const (
 	exitAuth        = 3
 	exitNotFound    = 4
 	exitRateLimited = 5
+	exitInterrupted = 130
 )
 
 var asJSON bool
@@ -53,11 +55,15 @@ func init() {
 
 // Execute runs lurk and returns its exit code.
 func Execute() int {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// Catching the signals lets a command stop cleanly and remove its scratch files.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	err := root.ExecuteContext(ctx)
-	if err == nil {
+	switch {
+	case err == nil:
 		return 0
+	case ctx.Err() != nil:
+		return exitInterrupted
 	}
 	kind, code := classify(err)
 	if asJSON {
@@ -91,9 +97,7 @@ func classify(err error) (kind string, code int) {
 		return "auth", exitAuth
 	case errors.As(err, &api) && api.Status == 401:
 		return "auth", exitAuth
-	case errors.As(err, &api) && (api.Status == 403 || api.Status == 404):
-		return "not_found", exitNotFound
-	case errors.As(err, &notFound):
+	case discord.NoAccess(err), errors.As(err, &notFound):
 		return "not_found", exitNotFound
 	case errors.Is(err, discord.ErrRateLimited):
 		return "rate_limited", exitRateLimited
@@ -109,8 +113,8 @@ func client() (*discord.Client, error) {
 	return discord.New(tok)
 }
 
-// print writes v as JSON, or calls text for the readable form.
-func print(v any, text func()) error {
+// emit writes v as JSON, or calls text for the readable form.
+func emit(v any, text func()) error {
 	if asJSON {
 		return render.JSON(os.Stdout, v)
 	}

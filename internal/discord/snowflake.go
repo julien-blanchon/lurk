@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"cmp"
 	"fmt"
 	"strconv"
 	"time"
@@ -10,9 +11,15 @@ import (
 // 2015-01-01 in the bits above the lowest 22.
 const discordEpochMs = 1420070400000
 
-// SnowflakeAt returns the smallest id created at t, usable as a before/after bound.
+// SnowflakeAt returns the smallest id created at t, usable as a before/after
+// bound. A time before Discord existed gives the first id.
 func SnowflakeAt(t time.Time) string {
-	return strconv.FormatInt((t.UnixMilli()-discordEpochMs)<<22, 10)
+	return strconv.FormatInt(max(0, t.UnixMilli()-discordEpochMs)<<22, 10)
+}
+
+// Older reports whether id a was created before id b.
+func Older(a, b string) bool {
+	return cmp.Or(cmp.Compare(len(a), len(b)), cmp.Compare(a, b)) < 0
 }
 
 // SnowflakeTime returns when the id was created, or the zero time if id is not one.

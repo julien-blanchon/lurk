@@ -26,30 +26,43 @@ func (e *NotFoundError) Error() string {
 	return fmt.Sprintf("%q matches several %ss: %s", e.Ref, e.Kind, strings.Join(e.Candidates, "; "))
 }
 
-// Pick finds the item ref names: its id, else its exact name (case ignored),
-// else the only name containing ref.
-func Pick[T any](kind, ref string, items []T, id, name func(T) string) (T, error) {
+// Pick finds the item ref names: its id, else the only exact name (case
+// ignored), else the only name containing ref. An item can go by several
+// names; the first is the one shown.
+func Pick[T any](kind, ref string, items []T, id func(T) string, names ...func(T) string) (T, error) {
 	var zero T
 	want := strings.ToLower(ref)
-	var partial []T
+	var exact, partial []T
 	for _, it := range items {
-		lower := strings.ToLower(name(it))
-		if id(it) == ref || lower == want {
+		if id(it) == ref {
 			return it, nil
 		}
-		if strings.Contains(lower, want) {
+		isExact, isPartial := false, false
+		for _, name := range names {
+			lower := strings.ToLower(name(it))
+			isExact = isExact || lower == want
+			isPartial = isPartial || strings.Contains(lower, want)
+		}
+		switch {
+		case isExact:
+			exact = append(exact, it)
+		case isPartial:
 			partial = append(partial, it)
 		}
 	}
-	switch len(partial) {
+	matches := exact
+	if len(matches) == 0 {
+		matches = partial
+	}
+	switch len(matches) {
 	case 0:
 		return zero, &NotFoundError{Kind: kind, Ref: ref}
 	case 1:
-		return partial[0], nil
+		return matches[0], nil
 	}
 	err := &NotFoundError{Kind: kind, Ref: ref}
-	for _, it := range partial {
-		err.Candidates = append(err.Candidates, fmt.Sprintf("%s (%s)", name(it), id(it)))
+	for _, it := range matches {
+		err.Candidates = append(err.Candidates, fmt.Sprintf("%s (%s)", names[0](it), id(it)))
 	}
 	return zero, err
 }
@@ -105,13 +118,18 @@ func (c *Client) ResolveChannel(ctx context.Context, ref string) (Channel, error
 	if err != nil {
 		return Channel{}, err
 	}
+	return PickChannel(ref[cut+1:], channels)
+}
+
+// PickChannel finds one of a server's channels by id or name.
+func PickChannel(ref string, channels []Channel) (Channel, error) {
 	readable := channels[:0:0]
 	for _, ch := range channels {
 		if ch.Type != TypeCategory {
 			readable = append(readable, ch)
 		}
 	}
-	return Pick("channel", strings.TrimPrefix(ref[cut+1:], "#"), readable, func(ch Channel) string { return ch.ID }, func(ch Channel) string { return ch.Name })
+	return Pick("channel", strings.TrimPrefix(ref, "#"), readable, func(ch Channel) string { return ch.ID }, func(ch Channel) string { return ch.Name })
 }
 
 // DMName names a direct-message conversation: its group name, else the people in it.

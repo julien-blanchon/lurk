@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"strconv"
+	"time"
 )
 
 type User struct {
@@ -135,6 +136,36 @@ func (c *Client) Messages(ctx context.Context, channelID string, p Page) ([]Mess
 	return m, c.get(ctx, "/channels/"+channelID+"/messages", q, &m)
 }
 
+// History returns up to limit messages of a channel, newest first: those
+// before the id before (or the latest ones when it is empty), no older than
+// the id oldest. It pauses between requests.
+func (c *Client) History(ctx context.Context, channelID, oldest, before string, limit int) ([]Message, error) {
+	var history []Message
+	for len(history) < limit {
+		want := min(100, limit-len(history))
+		page, err := c.Messages(ctx, channelID, Page{Limit: want, Before: before})
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range page {
+			if oldest != "" && Older(m.ID, oldest) {
+				return history, nil
+			}
+			history = append(history, m)
+		}
+		if len(page) < want {
+			break
+		}
+		before = page[len(page)-1].ID
+		select {
+		case <-time.After(c.pause):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return history, nil
+}
+
 func (c *Client) Pins(ctx context.Context, channelID string) ([]Message, error) {
 	var m []Message
 	return m, c.get(ctx, "/channels/"+channelID+"/pins", nil, &m)
@@ -189,17 +220,38 @@ type SearchResult struct {
 	Threads  []Channel // threads and forum posts the matches are in
 }
 
-// SearchGuild searches a whole server.
-func (c *Client) SearchGuild(ctx context.Context, guildID string, q Query) (SearchResult, error) {
-	return c.search(ctx, "/guilds/"+guildID+"/messages/search", q)
+// SearchGuild returns the first limit matches of q in a whole server.
+func (c *Client) SearchGuild(ctx context.Context, guildID string, q Query, limit int) (SearchResult, error) {
+	return c.search(ctx, "/guilds/"+guildID+"/messages/search", q, limit)
 }
 
-// SearchChannel searches one direct-message conversation.
-func (c *Client) SearchChannel(ctx context.Context, channelID string, q Query) (SearchResult, error) {
-	return c.search(ctx, "/channels/"+channelID+"/messages/search", q)
+// SearchChannel returns the first limit matches of q in one direct-message conversation.
+func (c *Client) SearchChannel(ctx context.Context, channelID string, q Query, limit int) (SearchResult, error) {
+	return c.search(ctx, "/channels/"+channelID+"/messages/search", q, limit)
 }
 
-func (c *Client) search(ctx context.Context, path string, q Query) (SearchResult, error) {
+// search asks for page after page, from q.Offset, until it has limit matches
+// or Discord has no more.
+func (c *Client) search(ctx context.Context, path string, q Query, limit int) (SearchResult, error) {
+	var res SearchResult
+	for len(res.Messages) < limit {
+		page, err := c.searchPage(ctx, path, q)
+		if err != nil {
+			return SearchResult{}, err
+		}
+		res.Total = page.Total
+		res.Threads = append(res.Threads, page.Threads...)
+		res.Messages = append(res.Messages, page.Messages...)
+		q.Offset += len(page.Messages)
+		if len(page.Messages) == 0 || q.Offset >= page.Total {
+			break
+		}
+	}
+	res.Messages = res.Messages[:min(limit, len(res.Messages))]
+	return res, nil
+}
+
+func (c *Client) searchPage(ctx context.Context, path string, q Query) (SearchResult, error) {
 	v := url.Values{"include_nsfw": {"true"}}
 	setIf(v, "content", q.Content)
 	setIf(v, "min_id", q.MinID)

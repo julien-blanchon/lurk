@@ -10,7 +10,6 @@ import (
 )
 
 func TestClassify(t *testing.T) {
-	ran := func(err error) error { return runError{err} }
 	for name, tc := range map[string]struct {
 		err  error
 		code int

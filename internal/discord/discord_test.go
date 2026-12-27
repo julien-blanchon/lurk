@@ -3,8 +3,11 @@ package discord
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -84,6 +87,23 @@ func TestPick(t *testing.T) {
 	}
 	if _, err := Pick("server", "e", guilds, id, name); !errors.As(err, &notFound) || len(notFound.Candidates) != 3 {
 		t.Errorf("ambiguous: got %v", err)
+	}
+	twins := append(guilds, Guild{"444444444444444444", "rex"})
+	if _, err := Pick("server", "Rex", twins, id, name); !errors.As(err, &notFound) || len(notFound.Candidates) != 2 {
+		t.Errorf("two servers of one name: got %v", err)
+	}
+}
+
+func TestPickByAnyName(t *testing.T) {
+	users := []User{{ID: "1", Username: "alice", GlobalName: "Al"}, {ID: "2", Username: "alice2", GlobalName: "Alice Two"}}
+	id := func(u User) string { return u.ID }
+	username := func(u User) string { return u.Username }
+	display := func(u User) string { return u.GlobalName }
+	// "alice" and "al" are each one person's exact name, though other names contain them.
+	for ref, want := range map[string]string{"alice": "1", "al": "1", "ALICE TWO": "2", "two": "2"} {
+		if got, err := Pick("person", ref, users, id, username, display); err != nil || got.ID != want {
+			t.Errorf("Pick(%q) = %q, %v; want %q", ref, got.ID, err, want)
+		}
 	}
 }
 
@@ -173,9 +193,99 @@ func TestSearchKeepsTheMatchOfEachGroup(t *testing.T) {
 	res, err := c.SearchGuild(context.Background(), "5", Query{
 		Content: "hello", ChannelIDs: []string{"7", "8"}, AuthorIDs: []string{"1", "2"}, AuthorTypes: []string{"user"},
 		FileExtensions: []string{"pdf"}, LinkHosts: []string{"github.com"}, Pinned: true, Sort: "oldest", Offset: 25,
-	})
+	}, 2)
 	if err != nil || res.Total != 40 || len(res.Messages) != 2 || res.Messages[1].ID != "3" || res.Threads[0].Name != "a thread" {
 		t.Fatalf("got %+v, %v", res, err)
+	}
+}
+
+func TestSearchPagesUntilTheLimitOrTheEnd(t *testing.T) {
+	// Seven matches, served in uneven pages as Discord sometimes does.
+	var offsets []string
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		offsets = append(offsets, r.URL.Query().Get("offset"))
+		var groups []string
+		for i := offset; i < min(offset+3, 7); i++ {
+			groups = append(groups, fmt.Sprintf(`[{"id":"%d"}]`, i))
+		}
+		fmt.Fprintf(w, `{"total_results":7,"messages":[%s]}`, strings.Join(groups, ","))
+	})
+	for limit, want := range map[int]int{5: 5, 50: 7} {
+		offsets = nil
+		res, err := c.SearchGuild(context.Background(), "5", Query{}, limit)
+		if err != nil || len(res.Messages) != want || res.Total != 7 {
+			t.Errorf("limit %d: got %d messages, %v", limit, len(res.Messages), err)
+		}
+		if limit == 50 && strings.Join(offsets, ",") != ",3,6" {
+			t.Errorf("limit 50: asked for offsets %q", offsets)
+		}
+	}
+}
+
+func TestSearchStillIndexing(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		w.Write([]byte(`{"retry_after":600}`))
+	})
+	if _, err := c.SearchGuild(context.Background(), "5", Query{}, 1); err == nil || errors.Is(err, ErrRateLimited) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// A channel holding messages 1000 down to 751, served newest first.
+func history(t *testing.T, requests *[]string) *Client {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		*requests = append(*requests, q.Get("limit")+" before "+q.Get("before"))
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		next := 1000
+		if before, err := strconv.Atoi(q.Get("before")); err == nil {
+			next = before - 1
+		}
+		var ids []string
+		for id := next; id > 750 && len(ids) < limit; id-- {
+			ids = append(ids, fmt.Sprintf(`{"id":"%d"}`, id))
+		}
+		fmt.Fprintf(w, "[%s]", strings.Join(ids, ","))
+	})
+	c.pause = 0
+	return c
+}
+
+func TestHistory(t *testing.T) {
+	for name, tc := range map[string]struct {
+		oldest, before string
+		limit          int
+		first, last    string
+		count          int
+		requests       string
+	}{
+		"up to the limit":    {"", "", 120, "1000", "881", 120, "100 before ; 20 before 901"},
+		"one message":        {"", "", 1, "1000", "1000", 1, "1 before "},
+		"the whole channel":  {"", "", 1000, "1000", "751", 250, "100 before ; 100 before 901; 100 before 801"},
+		"between two bounds": {"950", "961", 1000, "960", "950", 11, "100 before 961"},
+	} {
+		var requests []string
+		got, err := history(t, &requests).History(context.Background(), "7", tc.oldest, tc.before, tc.limit)
+		if err != nil || len(got) != tc.count || got[0].ID != tc.first || got[len(got)-1].ID != tc.last {
+			t.Errorf("%s: got %d messages, %v", name, len(got), err)
+		}
+		if asked := strings.Join(requests, "; "); asked != tc.requests {
+			t.Errorf("%s: requests %q, want %q", name, asked, tc.requests)
+		}
+	}
+}
+
+func TestOlder(t *testing.T) {
+	if !Older("999", "1000") || Older("1000", "999") || Older("5", "5") {
+		t.Error("ids must compare as numbers")
+	}
+}
+
+func TestSnowflakeAtBeforeDiscord(t *testing.T) {
+	if got := SnowflakeAt(time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)); got != "0" {
+		t.Errorf("got %q", got)
 	}
 }
 

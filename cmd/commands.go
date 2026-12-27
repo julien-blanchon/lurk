@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -21,14 +23,19 @@ const maxMessages = 100 // per command, to keep use of the account light
 func run(body func(ctx context.Context, c *discord.Client, args []string) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		c, err := client()
-		if err == nil {
-			err = body(cmd.Context(), c, args)
-		}
 		if err != nil {
-			return runError{err}
+			return ran(err)
 		}
-		return nil
+		return ran(body(cmd.Context(), c, args))
 	}
+}
+
+// ran marks a failure as one that happened while carrying out a valid command.
+func ran(err error) error {
+	if err != nil {
+		return runError{err}
+	}
+	return nil
 }
 
 type named struct {
@@ -52,32 +59,34 @@ only. The token is never printed.
 
 On a machine with a system keychain you can sign in with discordo instead, and
 skip this command.`,
-		Example: `  lurk login --profile ~/.config/terminal-browser-4b1c6570
-  lurk login --profile "~/Library/Application Support/BraveSoftware/Brave-Browser/Default"`,
+		Example: `  lurk login --profile ~/.config/google-chrome/Default
+  lurk login --profile "$HOME/Library/Application Support/Google/Chrome/Default"`,
 		Args: cobra.NoArgs,
 	}
 	cmd.Flags().StringVar(&profile, "profile", "", "browser profile folder (the one holding \"Local Storage\")")
 	_ = cmd.MarkFlagRequired("profile")
-	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
-		tok, err := token.FromBrowserProfile(profile)
-		if err != nil {
-			return runError{err}
-		}
-		c, err := discord.New(tok)
-		if err != nil {
-			return runError{err}
-		}
-		u, err := c.Me(cmd.Context()) // proves the session is live before saving it
-		if err != nil {
-			return runError{err}
-		}
-		if err := token.Save(tok); err != nil {
-			return runError{err}
-		}
-		fmt.Printf("Signed in as %s (@%s)\n", u.DisplayName(), u.Username)
-		return nil
-	}
+	cmd.RunE = func(cmd *cobra.Command, _ []string) error { return ran(login(cmd.Context(), profile)) }
 	return cmd
+}
+
+func login(ctx context.Context, profile string) error {
+	tok, err := token.FromBrowserProfile(profile)
+	if err != nil {
+		return err
+	}
+	c, err := discord.New(tok)
+	if err != nil {
+		return err
+	}
+	u, err := c.Me(ctx) // proves the session is live before saving it
+	if err != nil {
+		return err
+	}
+	if err := token.Save(tok); err != nil {
+		return err
+	}
+	fmt.Printf("Signed in as %s (@%s)\n", u.DisplayName(), u.Username)
+	return nil
 }
 
 func logoutCmd() *cobra.Command {
@@ -85,7 +94,7 @@ func logoutCmd() *cobra.Command {
 		Use: "logout", Short: "Forget the session saved by lurk login", Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			if err := token.Forget(); err != nil {
-				return runError{err}
+				return ran(err)
 			}
 			fmt.Println("Signed out. A discordo login in the system keychain, if any, is untouched.")
 			return nil
@@ -102,7 +111,7 @@ func meCmd() *cobra.Command {
 				return err
 			}
 			out := map[string]string{"id": u.ID, "username": u.Username, "name": u.DisplayName()}
-			return print(out, func() { fmt.Printf("%s (@%s) · %s\n", u.DisplayName(), u.Username, u.ID) })
+			return emit(out, func() { fmt.Printf("%s (@%s) · %s\n", u.DisplayName(), u.Username, u.ID) })
 		}),
 	}
 }
@@ -119,7 +128,7 @@ func serversCmd() *cobra.Command {
 			for i, g := range guilds {
 				out[i] = named{g.ID, g.Name}
 			}
-			return print(map[string]any{"servers": out}, func() {
+			return emit(map[string]any{"servers": out}, func() {
 				for _, s := range out {
 					fmt.Printf("%s · %s\n", s.Name, s.ID)
 				}
@@ -159,11 +168,13 @@ func channelsCmd() *cobra.Command {
 					categories[ch.ID] = ch
 				}
 			}
-			// Discord's own order: by category, then by position inside it.
+			// Discord's own order: channels outside any category, then each
+			// category, by position.
 			slices.SortStableFunc(channels, func(a, b discord.Channel) int {
-				return cmp.Or(cmp.Compare(categories[a.ParentID].Position, categories[b.ParentID].Position), cmp.Compare(a.Position, b.Position))
+				ca, cb := categories[a.ParentID], categories[b.ParentID]
+				return cmp.Or(cmp.Compare(ca.Position, cb.Position), cmp.Compare(ca.ID, cb.ID), cmp.Compare(a.Position, b.Position))
 			})
-			var out []channelView
+			out := []channelView{}
 			for _, ch := range channels {
 				if ch.Type == discord.TypeCategory {
 					continue
@@ -171,7 +182,7 @@ func channelsCmd() *cobra.Command {
 				kind := cmp.Or(channelKinds[ch.Type], "other")
 				out = append(out, channelView{ch.ID, ch.Name, kind, categories[ch.ParentID].Name, ch.Topic})
 			}
-			return print(map[string]any{"server": named{guild.ID, guild.Name}, "channels": out}, func() {
+			return emit(map[string]any{"server": named{guild.ID, guild.Name}, "channels": out}, func() {
 				category := "\x00"
 				for _, ch := range out {
 					if ch.Category != category {
@@ -205,7 +216,7 @@ func dmsCmd() *cobra.Command {
 			for i, ch := range dms {
 				out[i] = dm{named{ch.ID, discord.DMName(ch)}, lastActive(ch)}
 			}
-			return print(map[string]any{"dms": out}, func() {
+			return emit(map[string]any{"dms": out}, func() {
 				for _, d := range out {
 					fmt.Printf("@%s · %s · %s\n", d.Name, cmp.Or(d.LastActive, "no messages"), d.ID)
 				}
@@ -256,9 +267,9 @@ Read one with "lurk read <thread id>".`,
 		for i, th := range threads {
 			out[i] = thread{named{th.ID, th.Name}, th.MessageCount, lastActive(th)}
 		}
-		return print(map[string]any{"channel": named{ch.ID, ch.Name}, "threads": out}, func() {
+		return emit(map[string]any{"channel": named{ch.ID, ch.Name}, "threads": out}, func() {
 			for _, th := range out {
-				fmt.Printf("%s · %d messages · %s · %s\n", th.Name, th.Messages, th.LastActive, th.ID)
+				fmt.Printf("%s · %d messages · %s · %s\n", th.Name, th.Messages, cmp.Or(th.LastActive, "no messages"), th.ID)
 			}
 			if len(out) == 0 {
 				fmt.Println("(no threads)")
@@ -273,7 +284,7 @@ func printMessages(extra map[string]any, messages []render.Message) error {
 	for k, v := range extra {
 		out[k] = v
 	}
-	return print(out, func() {
+	return emit(out, func() {
 		render.Messages(os.Stdout, messages)
 		if len(messages) == 0 {
 			fmt.Println("(no messages)")
@@ -325,6 +336,9 @@ func readCmd() *cobra.Command {
 		if _, linked, _ := discord.ParseURL(args[0]); linked != "" && before == "" && after == "" && around == "" {
 			around = linked
 		}
+		if around != "" && !discord.IsSnowflake(around) {
+			return usagef("--around takes a message id")
+		}
 		page := discord.Page{Limit: n, Around: around}
 		var err error
 		if page.Before, err = bound(before); err != nil {
@@ -341,7 +355,7 @@ func readCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		extra := map[string]any{"channel": named{ch.ID, cmp.Or(ch.Name, discord.DMName(ch))}}
+		extra := map[string]any{"channel": named{ch.ID, discord.DMName(ch)}}
 		if len(messages) == n && after == "" && around == "" {
 			extra["older"] = messages[len(messages)-1].ID // pass to --before for the previous page
 		}
@@ -380,8 +394,9 @@ func searchCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "search <server | @name> [words]",
 		Short: "Search a server's messages, or one direct-message conversation",
-		Long: `Search a server's messages, or one direct-message conversation (@name).
-Discord has no search across all conversations at once.
+		Long: `Search a server's messages, or one direct-message conversation (@name),
+in the order --sort gives: newest first unless told otherwise. Discord has no
+search across all conversations at once.
 
 Words are optional when a filter is given. Different filters narrow the search
 together; repeating one filter widens it (--from alice --from bob matches
@@ -438,11 +453,10 @@ name of someone you have a direct-message conversation with.`,
 		}
 
 		// Where to search, and how to name the channels of what is found.
-		var search func(discord.Query) (discord.SearchResult, error)
+		var res discord.SearchResult
 		var guildID string
 		names := map[string]string{}
-		switch scope := args[0]; {
-		case strings.HasPrefix(scope, "@"):
+		if scope := args[0]; strings.HasPrefix(scope, "@") {
 			if len(in) > 0 {
 				return usagef("--in applies to servers, not to a direct message")
 			}
@@ -450,8 +464,11 @@ name of someone you have a direct-message conversation with.`,
 			if err != nil {
 				return err
 			}
-			search = func(q discord.Query) (discord.SearchResult, error) { return c.SearchChannel(ctx, ch.ID, q) }
-		default:
+			res, err = c.SearchChannel(ctx, ch.ID, q, n)
+			if err != nil {
+				return err
+			}
+		} else {
 			guild, err := c.ResolveGuild(ctx, scope)
 			if err != nil {
 				return err
@@ -466,43 +483,30 @@ name of someone you have a direct-message conversation with.`,
 			}
 			for _, ref := range in {
 				if !discord.IsSnowflake(ref) { // a thread is given by id; a channel by id or name
-					ref = guild.ID + "/" + ref
+					ch, err := discord.PickChannel(ref, channels)
+					if err != nil {
+						return err
+					}
+					ref = ch.ID
 				}
-				ch, err := c.ResolveChannel(ctx, ref)
-				if err != nil {
-					return err
-				}
-				q.ChannelIDs = append(q.ChannelIDs, ch.ID)
+				q.ChannelIDs = append(q.ChannelIDs, ref)
 			}
-			search = func(q discord.Query) (discord.SearchResult, error) { return c.SearchGuild(ctx, guild.ID, q) }
-		}
-
-		var found []discord.Message
-		total := 0
-		for len(found) < n {
-			res, err := search(q)
+			res, err = c.SearchGuild(ctx, guild.ID, q, n)
 			if err != nil {
 				return err
 			}
-			total = res.Total
-			for _, th := range res.Threads {
-				names[th.ID] = th.Name
-			}
-			found = append(found, res.Messages...)
-			q.Offset += len(res.Messages)
-			if len(res.Messages) < discord.SearchPageSize {
-				break
-			}
 		}
-		found = found[:min(n, len(found))]
-		messages := make([]render.Message, len(found))
-		for i, m := range found {
+		for _, th := range res.Threads {
+			names[th.ID] = th.Name
+		}
+		messages := make([]render.Message, len(res.Messages))
+		for i, m := range res.Messages {
 			messages[i] = render.NewMessage(m, guildID, names)
 		}
-		out := map[string]any{"total": total, "offset": offset, "messages": messages}
-		return print(out, func() {
+		out := map[string]any{"total": res.Total, "offset": offset, "messages": messages}
+		return emit(out, func() {
 			render.Messages(os.Stdout, messages)
-			fmt.Printf("(%d of %d matches, from offset %d)\n", len(messages), total, offset)
+			fmt.Printf("(%d of %d matches, from offset %d)\n", len(messages), res.Total, offset)
 		})
 	})
 	return cmd
@@ -537,7 +541,8 @@ func people(ctx context.Context, c *discord.Client, refs []string) ([]string, er
 			}
 			u, err := discord.Pick("person", strings.TrimPrefix(ref, "@"), known,
 				func(u discord.User) string { return u.ID },
-				func(u discord.User) string { return u.Username + " " + u.GlobalName })
+				func(u discord.User) string { return u.Username },
+				func(u discord.User) string { return u.GlobalName })
 			if err != nil {
 				return nil, fmt.Errorf("%w (only people you have a direct message with can be named; otherwise give the user id)", err)
 			}
@@ -558,7 +563,7 @@ first, as text or with --json. Without --since it starts from the newest
 message and goes back until --max messages.
 
 This is the one command that fetches a lot: it reads 100 messages per request
-and pauses between requests.`,
+and pauses between requests. Nothing is written if a request fails.`,
 		Example: `  lurk export "My Server/general" --since 30d -o general.txt
   lurk export @alice --since 2026-01-01 --until 2026-07-01 --json -o alice.json
   lurk export 1234567890123456789 --max 5000 --json -o thread.json`,
@@ -585,49 +590,32 @@ and pauses between requests.`,
 			return err
 		}
 
-		// Walk back from the newest wanted message, a page at a time.
-		var history []discord.Message
-	pages:
-		for len(history) < limit {
-			page, err := c.Messages(ctx, ch.ID, discord.Page{Limit: maxMessages, Before: before})
-			if err != nil {
-				return err
-			}
-			for _, m := range page {
-				if len(history) == limit || (oldest != "" && discord.SnowflakeTime(m.ID).Before(discord.SnowflakeTime(oldest))) {
-					break pages
-				}
-				history = append(history, m)
-			}
-			if len(page) < maxMessages {
-				break
-			}
-			before = page[len(page)-1].ID
-			select {
-			case <-time.After(700 * time.Millisecond):
-			case <-ctx.Done():
-				return ctx.Err()
-			}
+		history, err := c.History(ctx, ch.ID, oldest, before, limit)
+		if err != nil {
+			return err
 		}
-
-		out := os.Stdout
-		if file != "" {
-			if out, err = os.Create(file); err != nil {
-				return err
-			}
-			defer out.Close()
-		}
-		name := cmp.Or(ch.Name, discord.DMName(ch))
+		name := discord.DMName(ch)
 		messages := views(history, ch.GuildID, nil)
-		if asJSON {
-			err = render.JSON(out, map[string]any{"channel": named{ch.ID, name}, "messages": messages})
-		} else {
-			render.Messages(out, messages)
+		write := func(w io.Writer) error {
+			if asJSON {
+				return render.JSON(w, map[string]any{"channel": named{ch.ID, name}, "messages": messages})
+			}
+			render.Messages(w, messages)
+			return nil
 		}
-		if err == nil && file != "" {
-			fmt.Fprintf(os.Stderr, "exported %d messages from %s to %s\n", len(messages), name, file)
+		if file == "" {
+			return write(os.Stdout)
 		}
-		return err
+		out, err := os.Create(file)
+		if err != nil {
+			return err
+		}
+		buffered := bufio.NewWriter(out) // remembers the first failed write, which Flush reports
+		if err := cmp.Or(write(buffered), buffered.Flush(), out.Close()); err != nil {
+			return fmt.Errorf("write %s: %w", file, err)
+		}
+		fmt.Fprintf(os.Stderr, "exported %d messages from %s to %s\n", len(messages), name, file)
+		return nil
 	})
 	return cmd
 }
@@ -651,11 +639,12 @@ func mentionsCmd() *cobra.Command {
 		for i, m := range messages {
 			ch, seen := channels[m.ChannelID]
 			if !seen {
-				if ch, err = c.Channel(ctx, m.ChannelID); err != nil {
+				// A channel that has since closed to the account stays unnamed.
+				if ch, err = c.Channel(ctx, m.ChannelID); err != nil && !discord.NoAccess(err) {
 					return err
 				}
 				channels[m.ChannelID] = ch
-				names[m.ChannelID] = cmp.Or(ch.Name, discord.DMName(ch))
+				names[m.ChannelID] = discord.DMName(ch)
 			}
 			out[len(messages)-1-i] = render.NewMessage(m, ch.GuildID, names)
 		}
@@ -676,7 +665,7 @@ func pinsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printMessages(nil, views(messages, ch.GuildID, nil))
+			return printMessages(map[string]any{"channel": named{ch.ID, discord.DMName(ch)}}, views(messages, ch.GuildID, nil))
 		}),
 	}
 }

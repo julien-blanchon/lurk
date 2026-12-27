@@ -57,6 +57,16 @@ func TestSaveThenLoad(t *testing.T) {
 	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("token file mode: %v, %v", info.Mode().Perm(), err)
 	}
+	// Saving over a file someone made readable by others closes it again.
+	if err := os.Chmod(file, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save("abc.def"); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := os.Stat(file); info.Mode().Perm() != 0o600 {
+		t.Fatalf("token file mode after a second Save: %v", info.Mode().Perm())
+	}
 	if err := Forget(); err != nil {
 		t.Fatal(err)
 	}

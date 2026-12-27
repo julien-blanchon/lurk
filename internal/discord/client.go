@@ -31,6 +31,8 @@ const (
 
 	maxAttempts = 4
 	maxWait     = 15 * time.Second
+	// Between the requests of a long read (History), as a person scrolling would leave.
+	pagePause = 700 * time.Millisecond
 )
 
 // Client sends authenticated GET requests. It has no way to send anything else,
@@ -39,6 +41,7 @@ type Client struct {
 	http    tls_client.HttpClient
 	headers fhttp.Header
 	base    string
+	pause   time.Duration
 }
 
 func New(token string) (*Client, error) {
@@ -47,6 +50,7 @@ func New(token string) (*Client, error) {
 		tls_client.WithRandomTLSExtensionOrder(),
 		tls_client.WithTimeoutSeconds(30),
 		tls_client.WithCookieJar(tls_client.NewCookieJar()),
+		tls_client.WithNotFollowRedirects(), // the token goes to discord.com only
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create http client: %w", err)
@@ -80,7 +84,7 @@ func New(token string) (*Client, error) {
 	if tz := localTimezone(); tz != "" {
 		h.Set("X-Discord-Timezone", tz)
 	}
-	return &Client{http: httpClient, headers: h, base: apiBase}, nil
+	return &Client{http: httpClient, headers: h, base: apiBase, pause: pagePause}, nil
 }
 
 // localTimezone returns the IANA name of the system time zone, or "" if unknown.
@@ -106,10 +110,20 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
+	if e.Status == 401 {
+		return "discord no longer accepts this session: sign in again, see `lurk login --help`"
+	}
 	if e.Message == "" {
 		return fmt.Sprintf("discord answered HTTP %d", e.Status)
 	}
 	return fmt.Sprintf("discord answered HTTP %d: %s", e.Status, e.Message)
+}
+
+// NoAccess reports whether err is Discord saying the thing does not exist or
+// is closed to this account; it answers the two alike.
+func NoAccess(err error) bool {
+	var api *APIError
+	return errors.As(err, &api) && (api.Status == 403 || api.Status == 404)
 }
 
 var ErrRateLimited = errors.New("rate limited by Discord for longer than lurk is willing to wait")
@@ -151,6 +165,9 @@ func (c *Client) get(ctx context.Context, path string, query url.Values, out any
 			_ = json.Unmarshal(body, &wait)
 			delay := time.Duration(wait.RetryAfter*float64(time.Second)) + 250*time.Millisecond
 			if attempt == maxAttempts || delay > maxWait {
+				if resp.StatusCode == 202 {
+					return errors.New("discord is still preparing this search: try again in a moment")
+				}
 				return fmt.Errorf("%w (asked to wait %s)", ErrRateLimited, delay.Round(time.Second))
 			}
 			select {

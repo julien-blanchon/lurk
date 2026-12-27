@@ -55,7 +55,10 @@ func Save(token string) error {
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(file, []byte(token+"\n"), 0o600)
+	if err := os.WriteFile(file, []byte(token+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(file, 0o600) // WriteFile keeps the mode of a file that already exists
 }
 
 // Forget removes the token saved by Save.
