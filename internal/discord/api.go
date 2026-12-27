@@ -1,0 +1,213 @@
+package discord
+
+import (
+	"context"
+	"net/url"
+	"strconv"
+)
+
+type User struct {
+	ID         string `json:"id"`
+	Username   string `json:"username"`
+	GlobalName string `json:"global_name"`
+	Bot        bool   `json:"bot"`
+}
+
+// DisplayName is the name Discord shows for the user.
+func (u User) DisplayName() string {
+	if u.GlobalName != "" {
+		return u.GlobalName
+	}
+	return u.Username
+}
+
+type Guild struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Channel types, as numbered by Discord.
+const (
+	TypeText         = 0
+	TypeDM           = 1
+	TypeVoice        = 2
+	TypeGroupDM      = 3
+	TypeCategory     = 4
+	TypeAnnouncement = 5
+)
+
+type Channel struct {
+	ID            string `json:"id"`
+	Type          int    `json:"type"`
+	GuildID       string `json:"guild_id"`
+	Name          string `json:"name"`
+	Topic         string `json:"topic"`
+	ParentID      string `json:"parent_id"`
+	Position      int    `json:"position"`
+	LastMessageID string `json:"last_message_id"`
+	Recipients    []User `json:"recipients"`
+}
+
+type Attachment struct {
+	Filename string `json:"filename"`
+	URL      string `json:"url"`
+	Size     int    `json:"size"`
+}
+
+type Embed struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	URL         string `json:"url"`
+}
+
+type Reaction struct {
+	Count int `json:"count"`
+	Emoji struct {
+		Name string `json:"name"`
+	} `json:"emoji"`
+}
+
+type Message struct {
+	ID                string       `json:"id"`
+	ChannelID         string       `json:"channel_id"`
+	Author            User         `json:"author"`
+	Content           string       `json:"content"`
+	Timestamp         string       `json:"timestamp"`
+	EditedTimestamp   string       `json:"edited_timestamp"`
+	Attachments       []Attachment `json:"attachments"`
+	Embeds            []Embed      `json:"embeds"`
+	Reactions         []Reaction   `json:"reactions"`
+	Mentions          []User       `json:"mentions"`
+	ReferencedMessage *Message     `json:"referenced_message"`
+}
+
+func (c *Client) Me(ctx context.Context) (User, error) {
+	var u User
+	return u, c.get(ctx, "/users/@me", nil, &u)
+}
+
+func (c *Client) Guilds(ctx context.Context) ([]Guild, error) {
+	var g []Guild
+	return g, c.get(ctx, "/users/@me/guilds", nil, &g)
+}
+
+func (c *Client) GuildChannels(ctx context.Context, guildID string) ([]Channel, error) {
+	var ch []Channel
+	return ch, c.get(ctx, "/guilds/"+guildID+"/channels", nil, &ch)
+}
+
+func (c *Client) DMs(ctx context.Context) ([]Channel, error) {
+	var ch []Channel
+	return ch, c.get(ctx, "/users/@me/channels", nil, &ch)
+}
+
+func (c *Client) Channel(ctx context.Context, id string) (Channel, error) {
+	var ch Channel
+	return ch, c.get(ctx, "/channels/"+id, nil, &ch)
+}
+
+// Page selects which messages of a channel to fetch. At most one of Before,
+// After and Around is set; each is a message id.
+type Page struct {
+	Limit                 int
+	Before, After, Around string
+}
+
+// Messages returns a channel's messages, newest first.
+func (c *Client) Messages(ctx context.Context, channelID string, p Page) ([]Message, error) {
+	q := url.Values{"limit": {strconv.Itoa(p.Limit)}}
+	setIf(q, "before", p.Before)
+	setIf(q, "after", p.After)
+	setIf(q, "around", p.Around)
+	var m []Message
+	return m, c.get(ctx, "/channels/"+channelID+"/messages", q, &m)
+}
+
+func (c *Client) Pins(ctx context.Context, channelID string) ([]Message, error) {
+	var m []Message
+	return m, c.get(ctx, "/channels/"+channelID+"/pins", nil, &m)
+}
+
+// Mentions returns recent messages that mention the account, newest first.
+func (c *Client) Mentions(ctx context.Context, limit int) ([]Message, error) {
+	q := url.Values{"limit": {strconv.Itoa(limit)}, "roles": {"true"}, "everyone": {"true"}}
+	var m []Message
+	return m, c.get(ctx, "/users/@me/mentions", q, &m)
+}
+
+// Query is a message search. Empty fields are left out.
+type Query struct {
+	Content     string
+	ChannelIDs  []string // guild searches only
+	AuthorID    string
+	MentionsID  string
+	Has         []string // link, embed, file, image, video, sound
+	MinID       string   // only messages after this id
+	MaxID       string   // only messages before this id
+	Offset      int
+	OldestFirst bool
+}
+
+// SearchPageSize is how many results Discord returns per search request.
+const SearchPageSize = 25
+
+type SearchResult struct {
+	Total    int
+	Messages []Message
+	Threads  []Channel // threads and forum posts the matches are in
+}
+
+// SearchGuild searches a whole server.
+func (c *Client) SearchGuild(ctx context.Context, guildID string, q Query) (SearchResult, error) {
+	return c.search(ctx, "/guilds/"+guildID+"/messages/search", q)
+}
+
+// SearchChannel searches one direct-message conversation.
+func (c *Client) SearchChannel(ctx context.Context, channelID string, q Query) (SearchResult, error) {
+	q.ChannelIDs = nil
+	return c.search(ctx, "/channels/"+channelID+"/messages/search", q)
+}
+
+func (c *Client) search(ctx context.Context, path string, q Query) (SearchResult, error) {
+	v := url.Values{}
+	setIf(v, "content", q.Content)
+	setIf(v, "author_id", q.AuthorID)
+	setIf(v, "mentions", q.MentionsID)
+	setIf(v, "min_id", q.MinID)
+	setIf(v, "max_id", q.MaxID)
+	for _, id := range q.ChannelIDs {
+		v.Add("channel_id", id)
+	}
+	for _, h := range q.Has {
+		v.Add("has", h)
+	}
+	if q.Offset > 0 {
+		v.Set("offset", strconv.Itoa(q.Offset))
+	}
+	if q.OldestFirst {
+		v.Set("sort_by", "timestamp")
+		v.Set("sort_order", "asc")
+	}
+	// Each hit arrives as a group of messages; the first one is the match.
+	var raw struct {
+		Total    int         `json:"total_results"`
+		Messages [][]Message `json:"messages"`
+		Threads  []Channel   `json:"threads"`
+	}
+	if err := c.get(ctx, path, v, &raw); err != nil {
+		return SearchResult{}, err
+	}
+	res := SearchResult{Total: raw.Total, Threads: raw.Threads}
+	for _, group := range raw.Messages {
+		if len(group) > 0 {
+			res.Messages = append(res.Messages, group[0])
+		}
+	}
+	return res, nil
+}
+
+func setIf(v url.Values, key, value string) {
+	if value != "" {
+		v.Set(key, value)
+	}
+}

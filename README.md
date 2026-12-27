@@ -1,0 +1,48 @@
+# lurk
+
+Read Discord from the terminal as your own account: servers, channels, direct messages, mentions and search. Built for coding agents, pleasant for people.
+
+`lurk` only reads. It sends nothing but `GET` requests, so it has no way to post, react, edit, delete or mark anything as read.
+
+```console
+$ lurk search "My Server" "release date" --in general --since 30d -n 2
+[2026-12-20 18:42] Alice in #general · 1584976299120926832
+  The release date moved to January, see the roadmap.
+[2026-12-22 09:15] Bob in #general · 1585894753512329276
+  ↳ replying to Alice: The release date moved to January, see the roadmap.
+  Thanks, updating the docs.
+(2 of 14 matches, from offset 0)
+```
+
+## Setup
+
+```sh
+go install github.com/julien-blanchon/lurk@latest
+```
+
+Sign in once with [discordo](https://github.com/ayn2op/discordo) (scan its QR code with the Discord app). `lurk` reads the token discordo keeps in the system keychain, so the token is never typed, copied or stored a second time. Check with `lurk me`.
+
+## Use
+
+| Command | What it does |
+|---|---|
+| `lurk servers` | Your servers |
+| `lurk channels <server>` | A server's channels, by category |
+| `lurk dms` | Direct-message conversations, most recent first |
+| `lurk read <channel>` | A channel's messages; `--before`, `--after`, `--around` to move in time |
+| `lurk search <server \| @name> [words]` | Search a server or one conversation; `--in`, `--from`, `--mentions`, `--has`, `--since`, `--until` |
+| `lurk mentions` | Recent messages that mention you |
+| `lurk pins <channel>` | A channel's pinned messages |
+
+**Naming things.** A server is its id or its name. A channel is its id, `server/channel`, or `@name` for a direct message. Names ignore case and a unique part is enough; an ambiguous name lists the candidates.
+
+**Time.** Wherever a message id is accepted you can give a date (`2026-12-01`), a timestamp, or an age (`36h`, `7d`, `2w`).
+
+**For programs.** `--json` prints a stable structure with every id, each message's link and, for `read`, the `older` id to pass to `--before`. Errors go to stderr (as JSON with `--json`), and the exit code says why: `2` usage, `3` not signed in, `4` not found or ambiguous, `5` rate limited, `1` anything else.
+
+## Good to know
+
+- Discord's terms do not allow automating a user account. `lurk` keeps to what the web app does when you read: one request per command (a few for search), at most 100 messages, and it waits when Discord asks it to. Use it lightly, on your own account.
+- It presents the same browser identity as discordo, so both look like one client.
+
+MIT licence. Not affiliated with Discord.
